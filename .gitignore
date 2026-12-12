@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ffmpeg downloaded by install_deps.py
+bin/
+
+# Video files are input/output data, not source
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+*.m4v
