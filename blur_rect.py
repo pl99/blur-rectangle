@@ -1,6 +1,8 @@
 """Blur or pixelate a rectangular region of a video using ffmpeg."""
 
 import argparse
+import os
+import shlex
 import subprocess
 import sys
 
@@ -30,10 +32,12 @@ def build_filter(src: str, dst: str, idx: int, rect: tuple[int, int, int, int], 
         effect = f"boxblur={radius}:2"
 
     enable = ""
-    if start is not None or end is not None:
-        lo = start if start is not None else 0
-        hi = end if end is not None else 1e9
-        enable = f":enable='between(t,{lo},{hi})'"
+    if start is not None and end is not None:
+        enable = f":enable='between(t,{start:g},{end:g})'"
+    elif start is not None:
+        enable = f":enable='gte(t,{start:g})'"
+    elif end is not None:
+        enable = f":enable='lte(t,{end:g})'"
 
     # Link labels may be consumed only once, so split the source into base and region copies.
     return (f"[{src}]split[base{idx}][reg{idx}];"
@@ -68,6 +72,15 @@ def build_command(input_path: str, output_path: str, rects: list[tuple[int, int,
     ]
 
 
+def format_command(cmd: list[str]) -> str:
+    """Join a command into a string that can be pasted into this platform's shell."""
+    if os.name != "nt":
+        return shlex.join(cmd)
+    # cmd.exe/PowerShell: double quotes protect ; [ ] ( ) ' , and spaces; our args never contain ".
+    special = set(' \t;&|<>^()[]\',=?*')
+    return " ".join(f'"{a}"' if not a or special & set(a) else a for a in cmd)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Blur or pixelate a rectangle on a video.")
     parser.add_argument("input", help="input video file")
@@ -97,7 +110,7 @@ def main() -> int:
 
     cmd = build_command(args.input, args.output, args.rect, args.mode, args.strength,
                         args.start, args.end, args.overwrite)
-    print(" ".join(cmd))
+    print(format_command(cmd))
     return subprocess.run(cmd).returncode
 
 

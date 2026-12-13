@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import install_deps
-from blur_rect import build_command, build_graph
+from blur_rect import build_command, build_graph, format_command
 
 install_deps.use_local_bin()
 
@@ -71,6 +71,7 @@ class App(tk.Tk):
         self.duration = 0.0
         self.scale = 1.0  # preview px / video px
         self.rects: list[Rect] = []
+        self.output_path: str | None = None  # last chosen save path, shown in the command
         self.rect_times: list[float] = []  # frame time each rect was last placed on (for tracking)
         self.photo: tk.PhotoImage | None = None
         self.selected: int | None = None
@@ -177,6 +178,26 @@ class App(tk.Tk):
         self.status = ttk.Label(right, text="", wraplength=200)
         self.status.pack(anchor="w", pady=4)
 
+        cmd_frame = ttk.LabelFrame(self, text="Командная строка", padding=6)
+        cmd_frame.pack(fill="x", padx=6, pady=(4, 6))
+        cmd_bar = ttk.Frame(cmd_frame)
+        cmd_bar.pack(fill="x")
+        self.cmd_kind_var = tk.StringVar(value="ffmpeg")
+        ttk.Radiobutton(cmd_bar, text="ffmpeg", value="ffmpeg", variable=self.cmd_kind_var,
+                        command=self._update_command).pack(side="left")
+        ttk.Radiobutton(cmd_bar, text="blur_rect.py", value="python", variable=self.cmd_kind_var,
+                        command=self._update_command).pack(side="left", padx=8)
+        ttk.Button(cmd_bar, text="Копировать", command=self.copy_command).pack(side="right")
+        # Read-only but selectable, so a part of the command can be copied too.
+        self.cmd_text = tk.Text(cmd_frame, height=4, wrap="char", font=("Consolas", 9),
+                                state="disabled", background="#f4f4f4")
+        self.cmd_text.pack(fill="x", pady=(4, 0))
+
+        for var in (self.mode_var, self.strength_var, self.start_var, self.end_var,
+                    self.track_var):
+            var.trace_add("write", lambda *_: self._update_command())
+        self._update_command()
+
     # ---------- video / preview ----------
     def open_video(self) -> None:
         path = filedialog.askopenfilename(filetypes=VIDEO_TYPES)
@@ -191,6 +212,7 @@ class App(tk.Tk):
             messagebox.showerror("Ошибка", "ffprobe/ffmpeg не найден в PATH.")
             return
         self.video_path = path
+        self.output_path = None
         self.video_size = (w, h)
         self.duration = duration
         self.scale = min(PREVIEW_MAX_W / w, PREVIEW_MAX_H / h, 1.0)
@@ -341,6 +363,64 @@ class App(tk.Tk):
         if self.selected is not None:
             self.rect_list.selection_set(self.selected)
             self.rect_list.see(self.selected)
+        self._update_command()
+
+    # ---------- command line ----------
+    def _interval(self) -> tuple[float | None, float | None]:
+        """Parse the start/end fields; raises ValueError on a non-number."""
+        start, end = self.start_var.get().strip(), self.end_var.get().strip()
+        return (float(start) if start else None), (float(end) if end else None)
+
+    def _default_output(self) -> str:
+        base, ext = os.path.splitext(self.video_path)
+        return base + "_blur" + (ext or ".mp4")
+
+    def _command_text(self) -> str:
+        if not self.video_path:
+            return "# Откройте видео"
+        rects = [r for r in self.rects if r[2] >= MIN_SIZE and r[3] >= MIN_SIZE]
+        if not rects:
+            return "# Выделите мышью хотя бы одну область"
+        try:
+            start, end = self._interval()
+        except ValueError:
+            return "# Интервал должен быть числом секунд"
+        output = self.output_path or self._default_output()
+        mode, strength = self.mode_var.get(), self._strength()
+        if self.cmd_kind_var.get() == "python":
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blur_rect.py")
+            cmd = ["python", script, self.video_path, output]
+            for r in rects:
+                cmd += ["-r", ":".join(map(str, r))]
+            cmd += ["-m", mode, "-s", str(strength)]
+            if start is not None:
+                cmd += ["--start", f"{start:g}"]
+            if end is not None:
+                cmd += ["--end", f"{end:g}"]
+        else:
+            cmd = build_command(self.video_path, output, rects, mode, strength, start, end)
+        text = format_command(cmd)
+        if self.track_var.get():
+            # Tracking is done frame by frame in OpenCV and cannot be expressed as one command.
+            text = ("# Внимание: слежение за движением работает только в окне; "
+                    "команда ниже размоет неподвижные области\n" + text)
+        return text
+
+    def _update_command(self) -> None:
+        self.cmd_text.config(state="normal")
+        self.cmd_text.delete("1.0", "end")
+        self.cmd_text.insert("1.0", self._command_text())
+        self.cmd_text.config(state="disabled")
+
+    def copy_command(self) -> None:
+        # Copy only the runnable line, without the explanatory comments.
+        lines = [ln for ln in self._command_text().splitlines() if not ln.startswith("#")]
+        if not lines:
+            self.status.config(text="Копировать нечего")
+            return
+        self.clipboard_clear()
+        self.clipboard_append("\n".join(lines))
+        self.status.config(text="Команда скопирована")
 
     def _on_list_select(self, _: tk.Event) -> None:
         sel = self.rect_list.curselection()
@@ -384,21 +464,22 @@ class App(tk.Tk):
             messagebox.showwarning("Нет областей", "Выделите мышью хотя бы одну область.")
             return
         try:
-            start = float(self.start_var.get()) if self.start_var.get().strip() else None
-            end = float(self.end_var.get()) if self.end_var.get().strip() else None
+            start, end = self._interval()
         except ValueError:
             messagebox.showerror("Ошибка", "Интервал должен быть числом секунд.")
             return
-        base, ext = os.path.splitext(self.video_path)
+        suggested = self.output_path or self._default_output()
         output = filedialog.asksaveasfilename(
-            initialfile=os.path.basename(base) + "_blur" + (ext or ".mp4"),
-            initialdir=os.path.dirname(self.video_path),
-            defaultextension=ext or ".mp4", filetypes=VIDEO_TYPES)
+            initialfile=os.path.basename(suggested),
+            initialdir=os.path.dirname(suggested),
+            defaultextension=os.path.splitext(suggested)[1], filetypes=VIDEO_TYPES)
         if not output:
             return
         if os.path.abspath(output) == os.path.abspath(self.video_path):
             messagebox.showerror("Ошибка", "Нельзя перезаписать исходный файл.")
             return
+        self.output_path = output
+        self._update_command()
 
         self.run_button.config(state="disabled")
         self.cancel_button.config(state="normal")
