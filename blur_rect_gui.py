@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import install_deps
-from blur_rect import build_command, build_graph, format_command
+from blur_rect import build_command, build_graph, format_command, format_rect
 
 install_deps.use_local_bin()
 
@@ -378,7 +378,9 @@ class App(tk.Tk):
     def _command_text(self) -> str:
         if not self.video_path:
             return "# Откройте видео"
-        rects = [r for r in self.rects if r[2] >= MIN_SIZE and r[3] >= MIN_SIZE]
+        regions = [(r, t) for r, t in zip(self.rects, self.rect_times)
+                   if r[2] >= MIN_SIZE and r[3] >= MIN_SIZE]
+        rects = [r for r, _ in regions]
         if not rects:
             return "# Выделите мышью хотя бы одну область"
         try:
@@ -387,11 +389,14 @@ class App(tk.Tk):
             return "# Интервал должен быть числом секунд"
         output = self.output_path or self._default_output()
         mode, strength = self.mode_var.get(), self._strength()
+        tracking = self.track_var.get()
         if self.cmd_kind_var.get() == "python":
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blur_rect.py")
             cmd = ["python", script, self.video_path, output]
-            for r in rects:
-                cmd += ["-r", ":".join(map(str, r))]
+            for r, t in regions:
+                cmd += ["-r", format_rect(r, t if tracking else None)]
+            if tracking:
+                cmd.append("--track")
             cmd += ["-m", mode, "-s", str(strength)]
             if start is not None:
                 cmd += ["--start", f"{start:g}"]
@@ -400,10 +405,10 @@ class App(tk.Tk):
         else:
             cmd = build_command(self.video_path, output, rects, mode, strength, start, end)
         text = format_command(cmd)
-        if self.track_var.get():
-            # Tracking is done frame by frame in OpenCV and cannot be expressed as one command.
-            text = ("# Внимание: слежение за движением работает только в окне; "
-                    "команда ниже размоет неподвижные области\n" + text)
+        if tracking and self.cmd_kind_var.get() == "ffmpeg":
+            # Tracking is done frame by frame in OpenCV and cannot be expressed as one ffmpeg command.
+            text = ("# Внимание: ffmpeg не умеет следить за движением, команда ниже "
+                    "размоет неподвижные области. Для слежения выберите blur_rect.py\n" + text)
         return text
 
     def _update_command(self) -> None:
